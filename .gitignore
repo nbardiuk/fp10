@@ -1,0 +1,4 @@
+/node_modules/
+/.devenv/
+/test-results/
+/playwright-report/

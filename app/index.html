@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" data-storage-key="fp10.color-scheme" />
+    <script>
+      {
+        const scheme = document.querySelector('meta[name="color-scheme"]');
+        try {
+          const saved = localStorage.getItem(scheme.dataset.storageKey);
+          if (saved === 'light' || saved === 'dark') scheme.content = saved;
+        } catch {
+          // If storage is blocked, start with the system theme.
+        }
+      }
+    </script>
+    <title>Roland FP-10 control panel</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="theme.mjs"></script>
+    <script type="module" src="app.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <header class="hero">
+        <h1>Roland FP-10 control panel</h1>
+        <div id="theme-control" hidden>
+          <label class="check theme-toggle" for="dark-mode"> <input id="dark-mode" type="checkbox" /> Dark mode </label>
+        </div>
+      </header>
+
+      <section class="panel connection">
+        <h2>Connection</h2>
+        <button id="access" type="button" disabled>Connect MIDI</button>
+        <div class="field device-picker">
+          <label for="midi-device">MIDI device</label>
+          <select id="midi-device" disabled></select>
+        </div>
+        <label class="check" for="live">
+          <input id="live" type="checkbox" autocomplete="off" checked /> Live reads and writes
+        </label>
+      </section>
+
+      <section class="panel">
+        <h2>Settings</h2>
+
+        <h3>Sound</h3>
+        <div id="sound-settings" class="grid"></div>
+
+        <h3>Metronome</h3>
+        <div id="metronome-settings" class="grid"></div>
+
+        <fieldset class="keyboard-group">
+          <legend>Keyboard setup</legend>
+          <div id="keyboard-setup-settings" class="grid"></div>
+        </fieldset>
+
+        <fieldset id="keyboard-group" class="keyboard-group" aria-label="Keyboard" tabindex="-1">
+          <div id="keyboard-settings" class="grid"></div>
+        </fieldset>
+      </section>
+    </main>
+  </body>
+</html>
