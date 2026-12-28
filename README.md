@@ -1,6 +1,6 @@
 # Roland FP-10 control panel
 
-A local web controller for the Roland FP-10 over Web MIDI, based on the Remote Controller workflow in Piano Partner 2.
+This web app controls the Roland FP-10 over Web MIDI. It is based on the Remote Controller workflow in Piano Partner 2. [GitHub Pages site](https://nazarii.bardiuk.com/fp10/).
 
 ## Sources
 
