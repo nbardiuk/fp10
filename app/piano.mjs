@@ -1,13 +1,41 @@
-import { settings, formatValue } from './settings.mjs';
+import { settings, formatValue, tempoInRange, tempoRangeForBeat } from './settings.mjs';
 
 const header = [0xf0, 0x41, 0x10, 0x00, 0x00, 0x00, 0x28];
+class UnavailableReading extends Error {}
+
+export const tempoBeatChangedMessage = 'Tempo not sent: Beat changed. Try again.';
+const tempoRecoveryRaw = '07 67'; // FP-10 hardware-observed unavailable Tempo (999), not a BPM.
+
 const rq1 = 0x11;
 const dt1 = 0x12;
 
 const remoteEnable = [1, 0, 3, 6];
+// Give early echoes 5 ms to pass before listening. A later same-address echo can still match.
+const firstVerificationDelay = 5;
+// Back off between reads to give slow operations like Transpose time to apply.
+const verificationBackoff = [25, 50, 100, 200, 400];
 const modeReadings = new Set(['tone', ...Object.keys(settings).filter((key) => settings[key].needsMode !== undefined)]);
 // Replies follow the input stream, even if a different output is selected later.
 const streams = new WeakMap();
+
+const advancedWriteBlock = {
+  incompatible: 'Requires setup family CF15C and map 01.',
+  experimentalOff: 'Experimental writes are off.',
+  unrecognized: 'Read a recognized value for this setting first.',
+};
+
+function lateReplyBlock(key, possibleEcho) {
+  const hint = possibleEcho
+    ? 'Reconnect the piano to clear possible write echoes.'
+    : 'Waiting for the late reply. Reconnect the piano if it does not arrive.';
+  return `${settings[key].label}: earlier reply outstanding. ${hint}`;
+}
+
+export const modeWriteBlocksWhenArmed = [
+  ...Object.values(advancedWriteBlock),
+  lateReplyBlock('mode', true),
+  lateReplyBlock('mode', false),
+];
 
 export function hex(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ');
@@ -52,6 +80,7 @@ export class PianoSession {
   #armed = false;
   #experimental = false;
   #readings = new Map();
+  #writeBaselines = new WeakSet();
   #stream;
   #listeningForLate = false;
 
@@ -59,7 +88,7 @@ export class PianoSession {
     input,
     output,
     log,
-    { timeout = 1500, pollTimeout = 350, openTimeout = 3000, settle = 50, onDrain } = {},
+    { timeout = 1500, pollTimeout = 350, openTimeout = 3000, settle = firstVerificationDelay, onDrain } = {},
   ) {
     this.#input = input;
     this.#output = output;
@@ -99,9 +128,15 @@ export class PianoSession {
     return !this.#lifetime.signal.aborted && this.#input.state === 'connected' && this.#output.state === 'connected';
   }
 
+  resetWriteBaselines() {
+    // Cached readings can still be displayed after a pause, but cannot justify a recheck.
+    this.#writeBaselines = new WeakSet();
+  }
+
   #revokeVerification() {
     this.#verified = this.#armed = this.#experimental = false;
     this.#probeReads.clear();
+    this.resetWriteBaselines();
   }
 
   invalidate() {
@@ -151,13 +186,13 @@ export class PianoSession {
       if (key === 'tone' && !this.reading('tone')?.raw) return 'Read the main tone in the current mode first.';
       return;
     }
-    if (!this.compatibleSetup) return 'Requires setup family CF15C and map 01.';
-    if (!this.experimentalEnabled) return 'Experimental writes are off.';
+    if (!this.compatibleSetup) return advancedWriteBlock.incompatible;
+    if (!this.experimentalEnabled) return advancedWriteBlock.experimentalOff;
     if (needsMode !== undefined && this.reading('mode')?.value !== needsMode) {
       return `Read and confirm ${formatValue('mode', needsMode)} mode first.`;
     }
     const current = this.reading(key)?.value;
-    if (!spec.encode(current)) return 'Read a recognized value for this setting first.';
+    if (!spec.encode(current)) return advancedWriteBlock.unrecognized;
   }
 
   #assertConnected() {
@@ -250,10 +285,7 @@ export class PianoSession {
 
   #lateBlock(key) {
     if (!this.#stream.late.has(key)) return;
-    const hint = this.#stream.echoes.has(key)
-      ? 'Reconnect the piano to clear possible write echoes.'
-      : 'Waiting for the late reply. Reconnect the piano if it does not arrive.';
-    return `${settings[key].label}: earlier reply outstanding. ${hint}`;
+    return lateReplyBlock(key, this.#stream.echoes.has(key));
   }
 
   #listenForLate() {
@@ -280,7 +312,7 @@ export class PianoSession {
     if (key) {
       this.#listenForLate();
       const blocked = this.#lateBlock(key);
-      if (blocked) throw new Error(blocked);
+      if (blocked) throw new UnavailableReading(blocked);
     }
     const signal = this.#lifetime.signal;
     return new Promise((resolve, reject) => {
@@ -313,7 +345,7 @@ export class PianoSession {
         finish(null, value);
       };
       const timer = setTimeout(
-        () => abandon(new Error(`Read timeout: ${label} did not return a matching reply.`)),
+        () => abandon(new UnavailableReading(`Read timeout: ${label} did not return a matching reply.`)),
         quiet ? this.#pollTimeout : this.#timeout,
       );
       this.#input.addEventListener('midimessage', onMessage);
@@ -331,12 +363,20 @@ export class PianoSession {
     if (key === 'mode' && (result.value === undefined || result.value !== previousMode)) {
       for (const setting of modeReadings) this.#readings.delete(setting);
     }
+    const previous = this.reading(key);
+    if (key === 'beat' && previous && previous.value !== result.value) this.#readings.delete('tempo');
     this.#readings.set(key, Object.freeze(result));
   }
 
-  async #readSetting(key, previousMode = this.reading('mode')?.value, quiet = false) {
+  async #readSetting(
+    key,
+    previousMode = this.reading('mode')?.value,
+    quiet = false,
+    { accept = () => true, authoritative = true } = {},
+  ) {
     const spec = settings[key];
     const previousRaw = this.reading(key)?.raw;
+    const baselines = this.#writeBaselines;
     try {
       const bytes = await this.#request(
         spec.label,
@@ -346,8 +386,16 @@ export class PianoSession {
         key,
       );
       this.#assertConnected();
+      if (!accept()) return;
       const result = { raw: hex(bytes), value: spec.decode?.(bytes) };
       this.#storeReading(key, result, previousMode);
+      // A fresh addressed 999 can justify waiting, not verification or startup arming.
+      const tempoRecovery =
+        key === 'tempo' &&
+        result.raw === tempoRecoveryRaw &&
+        this.writesEnabled &&
+        tempoRangeForBeat(this.reading('beat')?.value);
+      if (authoritative && (result.value !== undefined || tempoRecovery)) baselines.add(result);
       // Record the initial read and changes without logging every polling round.
       if (result.raw !== previousRaw) {
         const value = formatValue(key, result.value) ?? 'Unknown';
@@ -355,7 +403,7 @@ export class PianoSession {
       }
       return this.reading(key);
     } catch (error) {
-      if (this.#connected) this.#storeReading(key, { error: error.message }, previousMode);
+      if (this.#connected && accept()) this.#storeReading(key, { error: error.message }, previousMode);
       throw error;
     }
   }
@@ -396,9 +444,7 @@ export class PianoSession {
     });
   }
 
-  #settleWrite() {
-    // Leave time for the write to apply and any immediate DT1 echo to pass.
-    // Roland frames do not contain a transaction ID that can prove correlation.
+  #waitForVerification(delay) {
     this.#assertConnected();
     const signal = this.#lifetime.signal;
     return new Promise((resolve, reject) => {
@@ -409,42 +455,51 @@ export class PianoSession {
       const timer = setTimeout(() => {
         signal.removeEventListener('abort', onAbort);
         resolve();
-      }, this.#settle);
+      }, delay);
       signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
-  async #verifyWrite(key, bytes, value, settingLabel) {
+  async #verifyWrite(key, bytes, value, { settingLabel, previous, baseline, current }) {
     const spec = settings[key];
-    const previous = this.reading(key);
+    const expected = hex(bytes);
     if (startsWith(spec.write, spec.address)) this.#stream.echoes.add(key);
     if (key === 'mode') {
       for (const setting of modeReadings) this.#readings.delete(setting);
     }
     let actual;
     try {
-      // Keep the last reading available while a newer edit queues behind this
-      // write; only that edit's own serialized preflight can authorize a send.
-      await this.#settleWrite();
-      actual = await this.#readSetting(key);
+      await this.#waitForVerification(this.#settle);
+      // Drain the first verification of a sent write even after Pause, as before.
+      actual = await this.#readSetting(key, undefined, false, { authoritative: false });
+      for (const delay of verificationBackoff) {
+        if (actual.raw === expected || actual.raw !== baseline || !current()) break;
+        this.#log(`${settingLabel} still reads as the previous value. Checking again in ${delay} ms.`);
+        await this.#waitForVerification(delay);
+        if (!current()) break;
+        const reply = await this.#readSetting(key, undefined, false, { accept: current, authoritative: false });
+        if (!reply) break;
+        actual = reply;
+      }
     } catch (error) {
       if (this.#connected && this.reading(key) === previous) this.#storeReading(key, { error: error.message });
       throw error;
     }
-    if (actual.raw !== hex(bytes)) {
+    if (actual.raw !== expected) {
       throw new Error(
         `Readback mismatch: ${settingLabel} expected ${formatValue(key, value)}, received ${formatValue(key, actual.value) ?? actual.raw}.`,
       );
     }
+    return actual;
   }
 
-  async #confirmActiveMode(needsMode, label) {
+  async #confirmActiveMode(needsMode, label, current) {
     if (needsMode !== undefined) {
       const expected = formatValue('mode', needsMode);
       const prefix = `${label} write sent and register matched, but ${expected} mode was not confirmed.`;
       let mode;
       try {
-        mode = await this.#readSetting('mode');
+        mode = await this.#readSetting('mode', undefined, false, { authoritative: current() });
       } catch (error) {
         throw new Error(`${prefix} ${error.message}`, { cause: error });
       }
@@ -454,7 +509,12 @@ export class PianoSession {
     }
   }
 
-  async apply(key, value, maySend = () => true, sentFailure = (error) => this.#log(error.message, 'error')) {
+  async apply(
+    key,
+    value,
+    maySend = () => true,
+    { current = () => true, sentFailure = (error) => this.#log(error.message, 'error') } = {},
+  ) {
     const spec = Object.hasOwn(settings, key) && settings[key];
     if (!spec?.write) throw new Error('This setting is read-only.');
     const bytes = spec.encode(value);
@@ -492,6 +552,22 @@ export class PianoSession {
           const reason = this.writeBlock(key);
           if (reason) throw new Error(reason);
         }
+        if (key === 'tempo') {
+          const confirmedBeat = this.reading('beat')?.value;
+          let beat;
+          try {
+            beat = await this.#readSetting('beat', undefined, false, { accept: current });
+          } catch (error) {
+            if (!(error instanceof UnavailableReading)) throw error;
+            return `Tempo not sent: ${error.message}`;
+          }
+          if (!current()) return;
+          const range = tempoRangeForBeat(beat?.value);
+          if (!range) return 'Tempo not sent: Beat is unrecognized.';
+          if (!tempoInRange(value, range)) return `Tempo not sent: Beat requires ${range.min}–${range.max} BPM.`;
+          // A changed Beat invalidates Tempo's previous readback and thus its retry baseline.
+          if (confirmedBeat !== undefined && beat.value !== confirmedBeat) return tempoBeatChangedMessage;
+        }
         const label = formatValue(key, value);
         if (spec.toggle) {
           const { value: current, raw } = await this.#readSetting(key);
@@ -499,12 +575,16 @@ export class PianoSession {
           if (current === value) return `Metronome already ${label.toLowerCase()}. No write sent.`;
         }
         if (!maySend()) return;
+        const previous = this.reading(key);
+        const baseline = this.#writeBaselines.has(previous) ? previous.raw : undefined;
         let sent = false;
         try {
           this.#send(packet(dt1, spec.write, spec.toggle ? [0] : bytes));
           sent = true;
-          await this.#verifyWrite(key, bytes, value, settingLabel);
-          await this.#confirmActiveMode(key === 'tone' ? previousMode : needsMode, settingLabel);
+          if (key === 'beat') this.#readings.delete('tempo');
+          const verified = await this.#verifyWrite(key, bytes, value, { settingLabel, previous, baseline, current });
+          await this.#confirmActiveMode(key === 'tone' ? previousMode : needsMode, settingLabel, current);
+          if (current() && this.reading(key) === verified) this.#writeBaselines.add(verified);
         } catch (error) {
           this.#revokeVerification();
           // Verification continues after Pause, unlike the lane's current edit.

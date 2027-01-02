@@ -101,6 +101,10 @@ export class LiveLane {
     this.#changed();
   }
 
+  discard(key) {
+    if (this.#writes.delete(key)) this.#changed();
+  }
+
   flush(key) {
     const queued = this.#writes.get(key);
     if (!queued) return;
@@ -168,7 +172,7 @@ export class LiveLane {
       } else {
         const result =
           job.kind === 'write'
-            ? maySend() && (await this.#io.write(job.key, job.value, maySend))
+            ? maySend() && (await this.#io.write(job.key, job.value, maySend, current))
             : await job.run(current);
         if (current() && result && !this.#writes.has(job.key)) this.#io.result(job.key, result);
       }

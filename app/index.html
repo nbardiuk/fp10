@@ -24,41 +24,252 @@
     <main>
       <header class="hero">
         <h1>Roland FP-10 control panel</h1>
-        <div id="theme-control" hidden>
-          <label class="check theme-toggle" for="dark-mode"> <input id="dark-mode" type="checkbox" /> Dark mode </label>
-        </div>
+        <fieldset id="theme-control" hidden>
+          <legend class="visually-hidden">Appearance</legend>
+          <div class="theme-options">
+            <span class="theme-thumb" aria-hidden="true"></span>
+            <input
+              id="theme-light"
+              class="visually-hidden"
+              name="appearance"
+              type="radio"
+              value="light"
+              aria-label="Light"
+            />
+            <label for="theme-light">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path
+                  d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"
+                />
+              </svg>
+              <span class="theme-tip" aria-hidden="true">Light</span>
+            </label>
+            <input
+              id="theme-dark"
+              class="visually-hidden"
+              name="appearance"
+              type="radio"
+              value="dark"
+              aria-label="Dark"
+            />
+            <label for="theme-dark">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" />
+              </svg>
+              <span class="theme-tip" aria-hidden="true">Dark</span>
+            </label>
+            <input
+              id="theme-system"
+              class="visually-hidden"
+              name="appearance"
+              type="radio"
+              value="system"
+              aria-label="System"
+              checked
+            />
+            <label for="theme-system">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2" />
+                <path d="M12 16v4m-4 0h8" />
+              </svg>
+              <span class="theme-tip" aria-hidden="true">System</span>
+            </label>
+          </div>
+        </fieldset>
       </header>
 
-      <section class="panel connection">
-        <h2>Connection</h2>
-        <button id="access" type="button" disabled>Connect MIDI</button>
-        <div class="field device-picker">
-          <label for="midi-device">MIDI device</label>
-          <select id="midi-device" disabled></select>
+      <section class="panel connection" aria-labelledby="midi-heading">
+        <div class="connection-controls">
+          <h2 id="midi-heading" class="icon-title">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M6.5 13h.01M8 9h.01M12 7.5h.01M16 9h.01M17.5 13h.01M10 19v-2h4v2" />
+            </svg>
+            MIDI
+          </h2>
+          <button id="access" type="button" disabled>Connect MIDI</button>
+          <div class="device-picker">
+            <label class="visually-hidden" for="midi-device">MIDI device</label>
+            <select id="midi-device" disabled></select>
+          </div>
+          <div class="live-control">
+            <label class="check" for="live">
+              <input id="live" type="checkbox" autocomplete="off" aria-describedby="live-tip" checked />
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 10a8 8 0 0 1 13-5l2 2m0-4v4h-4M20 14a8 8 0 0 1-13 5l-2-2m0 4v-4h4" />
+              </svg>
+              <span class="visually-hidden">Live reads and writes</span>
+            </label>
+            <span id="live-tip" class="live-tip" role="tooltip"
+              >Read settings and send edits to the piano when checked.</span
+            >
+          </div>
         </div>
-        <label class="check" for="live">
-          <input id="live" type="checkbox" autocomplete="off" checked /> Live reads and writes
-        </label>
+        <div class="midi-status-slot">
+          <p id="midi-status" role="status" aria-labelledby="midi-heading"></p>
+        </div>
       </section>
 
       <section class="panel">
-        <h2>Settings</h2>
+        <h2 class="visually-hidden">Settings</h2>
 
-        <h3>Sound</h3>
-        <div id="sound-settings" class="grid"></div>
+        <div class="settings-layout">
+          <div class="settings-column">
+            <h3>Sound</h3>
+            <div id="sound-settings" class="settings-list"></div>
+            <template id="volume-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9h4l5-4v14l-5-4H4zm12 0a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10" />
+              </svg>
+            </template>
 
-        <h3>Metronome</h3>
-        <div id="metronome-settings" class="grid"></div>
+            <h3 class="icon-title">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 3h6l4 15v3H5v-3L9 3ZM5 17h14m-7-2 7-11" />
+              </svg>
+              Metronome
+            </h3>
+            <div id="metronome-settings" class="settings-list">
+              <div id="metronome-actions"></div>
+            </div>
+            <template id="metronome-action">
+              <button
+                type="button"
+                class="secondary metronome-action"
+                data-action="unknown"
+                aria-label="Metronome state unavailable"
+                disabled
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path data-metronome-icon="start" d="M8 5v14l11-7z" fill="currentColor" stroke="none" />
+                  <rect
+                    data-metronome-icon="stop"
+                    x="6"
+                    y="6"
+                    width="12"
+                    height="12"
+                    rx="1"
+                    fill="currentColor"
+                    stroke="none"
+                  />
+                  <rect
+                    data-metronome-icon="unknown"
+                    x="8"
+                    y="11"
+                    width="8"
+                    height="2"
+                    rx="1"
+                    fill="currentColor"
+                    stroke="none"
+                  />
+                </svg>
+              </button>
+            </template>
+            <template id="downbeat-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8m-8 12h4" />
+              </svg>
+            </template>
+          </div>
 
-        <fieldset class="keyboard-group">
-          <legend>Keyboard setup</legend>
-          <div id="keyboard-setup-settings" class="grid"></div>
-        </fieldset>
+          <div class="settings-column">
+            <fieldset class="keyboard-group">
+              <legend>
+                <span class="icon-title">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="2" />
+                    <path d="M8 5v8m8-8v8m-4-1v7" />
+                  </svg>
+                  Keyboard setup
+                </span>
+              </legend>
+              <div id="keyboard-setup-settings" class="settings-list"></div>
+              <template id="transpose-guide">
+                <div class="transpose-guide">
+                  <p id="transpose-key-help" class="visually-hidden">
+                    Labels preview sounding pitches. Pick a key to make it sound as C4.
+                  </p>
+                  <div
+                    id="transpose-keys"
+                    class="piano-strip"
+                    role="toolbar"
+                    aria-label="Transpose keys"
+                    aria-describedby="transpose-key-help"
+                  >
+                    <svg preserveAspectRatio="none" aria-hidden="true"><g class="piano-keys"></g></svg>
+                  </div>
+                </div>
+              </template>
+            </fieldset>
 
-        <fieldset id="keyboard-group" class="keyboard-group" aria-label="Keyboard" tabindex="-1">
-          <div id="keyboard-settings" class="grid"></div>
-        </fieldset>
+            <fieldset id="keyboard-group" class="keyboard-group" aria-label="Keyboard" tabindex="-1">
+              <div id="keyboard-settings" class="settings-list"></div>
+              <figure id="split-guide" class="mode-guide" aria-label="Split keyboard" hidden>
+                <figcaption class="visually-hidden"><span id="split-caption" role="status"></span></figcaption>
+                <p id="split-key-instructions" class="visually-hidden"></p>
+                <div
+                  id="split-keys"
+                  class="piano-strip"
+                  role="toolbar"
+                  aria-label="Split point keys"
+                  aria-describedby="split-key-instructions"
+                >
+                  <svg preserveAspectRatio="none" aria-hidden="true">
+                    <g class="piano-keys"></g>
+                    <g id="split-overlay">
+                      <line class="lower-zone" y1="3" y2="3" x2="0" />
+                      <line class="upper-zone" y1="3" y2="3" />
+                    </g>
+                  </svg>
+                </div>
+                <div class="split-legend">
+                  <span>Lower</span>
+                  <span>Upper</span>
+                </div>
+              </figure>
+            </fieldset>
+          </div>
+        </div>
       </section>
     </main>
+
+    <dialog id="tone-picker" aria-labelledby="tone-picker-title">
+      <header class="tone-picker-header">
+        <h2 id="tone-picker-title">Choose a tone</h2>
+        <form method="dialog"><button type="submit" class="secondary">Close</button></form>
+      </header>
+      <p id="tone-picker-help" class="visually-hidden">
+        Use the arrow keys to move between tones and groups. Enter or Space selects the focused tone.
+      </p>
+      <div class="tone-groups" role="toolbar" aria-label="Tone choices" aria-describedby="tone-picker-help"></div>
+    </dialog>
+
+    <svg class="visually-hidden" aria-hidden="true">
+      <symbol id="tone-icon-keys" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M8 5v8m8-8v8m-4-1v7" />
+      </symbol>
+      <symbol id="tone-icon-organ" viewBox="0 0 24 24">
+        <path d="M4 20V9h4v11m2 0V4h4v16m2 0V7h4v13M3 20h18" />
+      </symbol>
+      <symbol id="tone-icon-guitar" viewBox="0 0 24 24">
+        <path d="m12 10 7-7 2 2-7 7m-2-2c-4-3-7-1-6 2-4 0-5 5-2 8s8 2 8-2c3 1 5-2 2-6" />
+        <circle cx="9" cy="15" r="1" />
+      </symbol>
+      <symbol id="tone-icon-strings" viewBox="0 0 24 24">
+        <path d="M10 3v7m-2 0 2 1 2-1c3 1 3 3 1 4 3 2 1 6-3 6s-6-4-3-6c-2-1-2-3 1-4Zm2 1v6m9-14-2 18" />
+      </symbol>
+      <symbol id="tone-icon-voice" viewBox="0 0 24 24">
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6" />
+      </symbol>
+      <symbol id="tone-icon-bars" viewBox="0 0 24 24">
+        <path d="M4 5v14m4-13v12m4-11v10m4-9v8m4-7v6M3 11h18m-18 2h18" />
+      </symbol>
+      <symbol id="tone-icon-generic" viewBox="0 0 24 24">
+        <path d="M3 12h3l3-6 4 12 3-6h5" />
+      </symbol>
+    </svg>
   </body>
 </html>

@@ -101,8 +101,29 @@ const octaveShift = {
 };
 
 const splitPoint = number(35, 95);
-const noteName = (note) =>
+export const noteName = (note) =>
   `${['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][note % 12]}${Math.floor(note / 12) - 1}`;
+
+// Hardware-observed Tempo bounds in Beat code order.
+const beats = [
+  ['2/2', 10, 250],
+  ['3/2', 10, 250],
+  ['2/4', 10, 500],
+  ['3/4', 10, 500],
+  ['4/4', 10, 500],
+  ['5/4', 10, 500],
+  ['6/4', 10, 500],
+  ['7/4', 10, 500],
+  ['3/8', 20, 500],
+  ['6/8', 10, 333],
+  ['8/8', 20, 500],
+  ['9/8', 10, 333],
+  ['12/8', 10, 333],
+];
+const tempoRanges = beats.map(([, min, max]) => Object.freeze({ min, max }));
+export const tempoRangeForBeat = (beat) => (Number.isInteger(beat) ? tempoRanges[beat] : undefined);
+export const tempoInRange = (value, range) =>
+  Boolean(range && Number.isInteger(value) && value >= range.min && value <= range.max);
 
 export const settings = {
   tone: setting('standard', 'Main tone', panel(7), tone, { splitLabel: 'Split upper tone' }),
@@ -166,12 +187,7 @@ export const settings = {
       value === 0 ? 'Center (0)' : value < 0 ? `${value} (toward layer 1)` : `+${value} (toward layer 2)`,
   }),
   // Owner-observed FP-10 values. No code for 0/4 has been confirmed.
-  beat: setting(
-    'beat-fields',
-    'Beat',
-    panel(0x1f),
-    select(choices(['2/2', '3/2', '2/4', '3/4', '4/4', '5/4', '6/4', '7/4', '3/8', '6/8', '8/8', '9/8', '12/8'])),
-  ),
+  beat: setting('beat-fields', 'Beat', panel(0x1f), select(choices(beats.map(([label]) => label)))),
   downbeat: setting('beat-fields', 'Downbeat', panel(0x23), select(choices(['Off', 'On'])), { switchControl: true }),
   setup: {
     label: 'Setup name',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PianoSession } from '../../app/piano.mjs';
-import { formatValue, settings } from '../../app/settings.mjs';
+import { formatValue, settings, tempoRangeForBeat } from '../../app/settings.mjs';
 
 const identityReply = 'F0 7E 10 06 02 41 19 03 00 00 10 01 00 00 F7';
 const enable = 'F0 41 10 00 00 00 28 12 01 00 03 06 01 75 F7';
@@ -158,6 +158,7 @@ test('tempo, Grand Piano 2 and zero volume use exact vectors and verify readback
   const { session, sent } = emulate([
     ...probe,
     [enable],
+    pair(beatAddress, '04'),
     [set144],
     [readTempo, tempo144],
     singleMode,
@@ -184,6 +185,7 @@ test('tempo, Grand Piano 2 and zero volume use exact vectors and verify readback
   assert.match(await session.apply('tone', 1), /Grand Piano 2 verified/);
   assert.match(await session.apply('volume', 0), /0 verified/);
   assert.deepEqual(sent.slice(3), [
+    rq(beatAddress),
     set144,
     readTempo,
     modeRead,
@@ -288,14 +290,35 @@ test('an immediate write echo is not readback; a readback timeout locks writes',
   assert.deepEqual(sent.slice(3), [modeRead, readTone, modeRead, piano2, readTone]);
 });
 
-test('readback mismatch locks writes without retrying a change', async () => {
-  const { session, sent } = emulate([...probe, [enable], [set144], [readTempo, tempo120]]);
+test('a same-address echo at 4 ms is ignored before the 5 ms read listener', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const steps = [...probe, [enable], singleMode, [readTone, piano2], singleMode, [piano2], [readTone]];
+  const { session, input, sent } = emulate(steps, { settle: undefined });
   await pollWritePrerequisites(session);
   await session.enableWrites();
-  await assert.rejects(session.apply('tempo', 144), /Readback mismatch.*144.*120/);
+  await session.poll('mode');
+  await session.poll('tone');
+  const failed = assert.rejects(session.apply('tone', 1), /Read timeout.*Main tone/);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(4);
+  assert.deepEqual(sent, framesOf(steps.slice(0, -1)));
+  receive(input, piano2);
+  t.mock.timers.tick(1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, framesOf(steps));
+  t.mock.timers.tick(35);
+  await failed;
+  assert.equal(session.writesEnabled, false);
+});
+
+test('an unexpected readback locks writes without rechecking or resending', async () => {
+  const { session, sent } = emulate([...probe, [enable], pair(beatAddress, '04'), [set144], [readTempo, tempo108]]);
+  await pollWritePrerequisites(session);
+  await session.enableWrites();
+  await assert.rejects(session.apply('tempo', 144), /Readback mismatch.*144.*108/);
   assert.equal(session.writesEnabled, false);
   assert.equal(session.canEnable, false);
-  assert.deepEqual(sent.slice(3), [set144, readTempo]);
+  assert.deepEqual(sent.slice(3), [rq(beatAddress), set144, readTempo]);
 });
 
 test('switching pairs cancels an active read and never carries write permission to the new pair', async () => {
@@ -390,6 +413,56 @@ async function armAdvanced(session) {
   session.setExperimental(true);
 }
 
+for (const cancel of [false, true]) {
+  const scenario = cancel ? 'the write epoch ends before the reply arrives' : 'the recheck reply is lost';
+  test(`Transpose remains unverified when ${scenario}`, async () => {
+    const read = rq('01 00 01 01');
+    const old = dt('01 00 01 01', '40');
+    const expected = dt('01 00 01 01', '41');
+    const write = dt('01 00 03 07', '41');
+    const steps = [...probe, [enable], ...setup, [read, old], [write], [read, old], [read]];
+    const { session, input, output, sent } = emulate(steps);
+    await armAdvanced(session);
+    await session.poll('transpose');
+    let current = true;
+    const send = output.send.bind(output);
+    if (cancel) {
+      output.send = (bytes) => {
+        send(bytes);
+        if (sent.length === steps.length) {
+          current = false;
+          receive(input, expected);
+        }
+      };
+    }
+    await assert.rejects(
+      session.apply('transpose', 1, undefined, { current: () => current }),
+      cancel ? /Readback mismatch.*received 0 semitones/ : /Read timeout: Keyboard transpose/,
+    );
+    assert.deepEqual(sent, framesOf(steps));
+    assert.equal(session.writesEnabled, false);
+    if (cancel) {
+      assert.deepEqual(session.reading('transpose'), { raw: '40', value: 0 });
+    } else {
+      assert.match(session.reading('transpose').error, /Read timeout/);
+    }
+  });
+}
+
+test('a cached reading from before Pause cannot justify verification backoff', async () => {
+  const old = dt('01 00 02 13', '21');
+  const steps = [...probe, [enable], [readVolume, old], [volume0], [readVolume, old]];
+  const { session, sent } = emulate(steps);
+  await pollWritePrerequisites(session);
+  await session.enableWrites();
+  await session.poll('volume');
+  session.resetWriteBaselines();
+  assert.equal(session.reading('volume').value, 33);
+  await assert.rejects(session.apply('volume', 0), /Readback mismatch/);
+  assert.deepEqual(sent, framesOf(steps));
+  assert.equal(session.writesEnabled, false);
+});
+
 test('prerequisite polls log changed readbacks and a late reply cannot authorize remote enable', async () => {
   const { session, input, sent, log } = emulate([...probe, probe[1], [readState], [readState, stateOff], [enable]], {
     pollTimeout: 25,
@@ -459,6 +532,7 @@ test('a timed-out value read or mode read blocks writes to its dependents, not u
     [rq(mode)],
     pair(mode, '7F'),
     [readVolume],
+    pair(beatAddress, '04'),
     [set144],
     [readTempo, tempo144],
   ];
@@ -707,14 +781,16 @@ test('mode changes clear every Split reading and do not send a stale main or Spl
   assert.deepEqual(sent, framesOf(steps));
 });
 
-test('a standard main tone write with matching bytes is not verified if the piano entered Split', async () => {
+test('a delayed main tone match is not verified if the piano entered Split', async () => {
+  const piano1 = dt('01 00 02 07', '00 00 00');
   const steps = [
     ...probe,
     [enable],
     singleMode,
-    [readTone, piano2],
+    [readTone, piano1],
     singleMode,
     [piano2],
+    [readTone, piano1],
     [readTone, piano2],
     splitMode,
   ];
@@ -731,7 +807,7 @@ test('a standard main tone write with matching bytes is not verified if the pian
 
 test('Split edits do not verify on mismatched register or mode, and a late reply cannot reopen a write', async () => {
   for (const [key, address, before, after, value, readback, confirmation, error] of [
-    ['splitPoint', '01 00 02 01', '3C', '3D', 61, '3C', [], /Readback mismatch/],
+    ['splitPoint', '01 00 02 01', '3C', '3D', 61, '3E', [], /Readback mismatch/],
     [
       'splitPoint',
       '01 00 02 01',
@@ -932,10 +1008,10 @@ test('leaving recognized Split still obeys the remote write lock, setup, map, an
   assert.deepEqual(sent, framesOf(steps));
 });
 
-test('a Split write that reads back Single is not verified or retried', async () => {
+test('a Split write that keeps reading Single locks after six reads without resending', async () => {
   const mode = '01 00 02 00';
   const single = pair(mode, '00');
-  const steps = [...probe, [enable], ...setup, single, single, [dt(mode, '01')], single];
+  const steps = [...probe, [enable], ...setup, single, single, [dt(mode, '01')], ...Array(6).fill(single)];
   const { session, sent } = emulate(steps);
   await armAdvanced(session);
   await session.poll('mode');
@@ -1170,7 +1246,7 @@ test('downbeat mismatch locks writes; a fresh poll can still show the piano stat
     ...setup,
     pair(address, '00'),
     [dt(address, '01')],
-    pair(address, '00'),
+    ...Array(6).fill(pair(address, '00')),
     pair(address, '01'),
   ];
   const { session, sent } = emulate(steps);
@@ -1186,6 +1262,102 @@ test('downbeat mismatch locks writes; a fresh poll can still show the piano stat
 });
 
 const beatAddress = '01 00 02 1F';
+
+test('all 13 Beat codes use the hardware-observed range without narrowing the Tempo codec', () => {
+  assert.deepEqual(
+    settings.beat.options.map(({ value, label }) => {
+      const { min, max } = tempoRangeForBeat(value);
+      return [label, min, max];
+    }),
+    [
+      ['2/2', 10, 250],
+      ['3/2', 10, 250],
+      ['2/4', 10, 500],
+      ['3/4', 10, 500],
+      ['4/4', 10, 500],
+      ['5/4', 10, 500],
+      ['6/4', 10, 500],
+      ['7/4', 10, 500],
+      ['3/8', 20, 500],
+      ['6/8', 10, 333],
+      ['8/8', 20, 500],
+      ['9/8', 10, 333],
+      ['12/8', 10, 333],
+    ],
+  );
+  assert.equal(tempoRangeForBeat(13), undefined);
+  assert.equal(tempoRangeForBeat(undefined), undefined);
+  assert.equal(settings.tempo.decode([3, 116]), 500);
+  assert.equal(settings.tempo.decode([7, 103]), undefined);
+});
+
+for (const [beat, legal, illegal, bytes] of [
+  ['00', 250, 251, '01 7A'],
+  ['08', 20, 19, '00 14'],
+]) {
+  test(`preflights Beat ${beat} before allowing ${legal} BPM and rejects ${illegal} without locking`, async () => {
+    const steps = [
+      ...probe,
+      [enable],
+      pair(beatAddress, '04'),
+      pair(beatAddress, beat),
+      pair(beatAddress, beat),
+      [dt('01 00 03 09', bytes)],
+      [readTempo, dt('01 00 01 08', bytes)],
+    ];
+    const { session, sent } = emulate(steps);
+    await pollWritePrerequisites(session);
+    await session.enableWrites();
+    await session.poll('beat');
+    assert.match(await session.apply('tempo', illegal), /Tempo not sent: Beat requires/);
+    assert.equal(session.writesEnabled, true);
+    assert.equal(session.reading('tempo'), undefined);
+    assert.equal(await session.apply('tempo', legal), `Tempo ${legal} BPM verified.`);
+    assert.deepEqual(sent, framesOf(steps));
+  });
+}
+
+test('an unavailable Beat preflight cannot use the cached Beat or bypass timeout quarantine', async () => {
+  const steps = [...probe, [enable], pair(beatAddress, '04'), [rq(beatAddress)]];
+  const { session, sent } = emulate(steps);
+  await pollWritePrerequisites(session);
+  await session.enableWrites();
+  await session.poll('beat');
+  assert.match(await session.apply('tempo', 144), /Tempo not sent: Read timeout: Beat/);
+  assert.match(await session.apply('tempo', 144), /Tempo not sent: Beat: earlier reply outstanding/);
+  assert.equal(session.writesEnabled, true);
+  assert.deepEqual(sent, framesOf(steps));
+});
+for (const scenario of ['delayed success', 'persistent 999', 'unexpected raw', 'timeout', 'old epoch']) {
+  test(`Tempo recovery from raw 999: ${scenario}`, async () => {
+    const beat = pair(beatAddress, '0A');
+    const invalid = [readTempo, dt('01 00 01 08', '07 67')];
+    const verification = {
+      'delayed success': [invalid, [readTempo, tempo144]],
+      'persistent 999': Array(6).fill(invalid),
+      'unexpected raw': [[readTempo, dt('01 00 01 08', '07 66')]],
+      timeout: [invalid, [readTempo]],
+      'old epoch': [invalid],
+    }[scenario];
+    const steps = [...probe, [enable], beat, invalid, beat, [set144], ...verification];
+    const { session, sent } = emulate(steps);
+    await pollWritePrerequisites(session);
+    await session.enableWrites();
+    await session.poll('beat');
+    await session.poll('tempo');
+    assert.equal(session.reading('tempo').value, undefined);
+    if (scenario === 'old epoch') session.resetWriteBaselines();
+    if (scenario === 'delayed success') {
+      assert.equal(await session.apply('tempo', 144), 'Tempo 144 BPM verified.');
+      assert.equal(session.writesEnabled, true);
+    } else {
+      await assert.rejects(session.apply('tempo', 144), scenario === 'timeout' ? /Read timeout/ : /Readback mismatch/);
+      assert.equal(session.writesEnabled, false);
+    }
+    assert.deepEqual(sent, framesOf(steps));
+  });
+}
+
 const beatObservations = [
   ['00', '2/2'],
   ['01', '3/2'],
@@ -1254,13 +1426,13 @@ test('beat mismatch does not retry and a fresh poll updates the display without 
     ...setup,
     pair(beatAddress, '02'),
     [dt(beatAddress, '04')],
-    pair(beatAddress, '02'),
+    pair(beatAddress, '03'),
     pair(beatAddress, '05'),
   ];
   const { session, sent } = emulate(steps);
   await armAdvanced(session);
   await session.poll('beat');
-  await assert.rejects(session.apply('beat', 4), /expected 4\/4, received 2\/4/);
+  await assert.rejects(session.apply('beat', 4), /expected 4\/4, received 3\/4/);
   assert.equal(session.writesEnabled, false);
   await session.poll('beat');
   assert.deepEqual(session.reading('beat'), { raw: '05', value: 5 });
@@ -1383,7 +1555,7 @@ test('a Dual edit cancelled during target preflight sends no write', async () =>
 test('Dual adjustment writes do not verify on byte mismatch or loss of Dual mode', async () => {
   for (const [key, address] of dualFields) {
     for (const [readback, confirmation, error] of [
-      ['40', [], /Readback mismatch/],
+      ['42', [], /Readback mismatch/],
       ['41', [singleMode], /write sent.*Dual mode was not confirmed.*Single/],
     ]) {
       const center = pair(address, '40');

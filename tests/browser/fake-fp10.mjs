@@ -8,9 +8,13 @@ export function installFakeFP10({
   mode = 0,
   secondPair = false,
   tempo = 127,
+  beat = 4,
+  tempoAfterBeat = {},
+  applyDelayByAddress = {},
 } = {}) {
   const header = [0xf0, 0x41, 0x10, 0, 0, 0, 0x28];
   const modeAddress = '01000200';
+  const beatAddress = '0100021F';
   const metronomeAddress = '0100010F';
   const hex = (bytes, separator = '') =>
     bytes
@@ -39,7 +43,7 @@ export function installFakeFP10({
     ['0100021A', [[2]]],
     ['0100021C', [[0x40]]],
     ['0100021D', [[3]]],
-    ['0100021F', [[4]]],
+    [beatAddress, [[beat]]],
     ['01000221', [[5]]],
     ['01000223', [[1]]],
     ['01000201', [[60], 1]],
@@ -55,6 +59,7 @@ export function installFakeFP10({
   const pending = new Set();
   let refusedAddress;
   let nextMode;
+  let nextBeatDelay = 0;
 
   function check(condition, message) {
     if (condition) return;
@@ -113,14 +118,16 @@ export function installFakeFP10({
     access.outputs.set(output.id, output);
   }
 
-  function reply(input, bytes) {
+  function reply(input, bytes, delay = 0) {
     pending.add(input);
-    queueMicrotask(() => {
+    const deliver = () => {
       pending.delete(input);
       if (input.state === 'connected') {
         input.dispatchEvent(Object.assign(new Event('midimessage'), { data: Uint8Array.from(bytes) }));
       }
-    });
+    };
+    if (delay) setTimeout(deliver, delay);
+    else queueMicrotask(deliver);
   }
 
   function send(input, output, data) {
@@ -159,12 +166,14 @@ export function installFakeFP10({
       );
       traffic.push({ kind: 'read', output: output.id, address, wire, at: performance.now() });
       const body = [...bytes.slice(8, 12), ...value];
-      reply(input, [...header, 0x12, ...body, checksum(body), 0xf7]);
+      const delay = address === beatAddress ? nextBeatDelay : 0;
+      if (address === beatAddress) nextBeatDelay = 0;
+      reply(input, [...header, 0x12, ...body, checksum(body), 0xf7], delay);
       return;
     }
 
     check(bytes[7] === 0x12, `unexpected command: ${wire}`);
-    traffic.push({ kind: 'write', output: output.id, address, wire });
+    traffic.push({ kind: 'write', output: output.id, address, wire, at: performance.now() });
     if (address === '01000306') {
       check(payload.length === 1 && payload[0] === 1, `invalid remote enable: ${wire}`);
       armed.add(output);
@@ -183,18 +192,36 @@ export function installFakeFP10({
       const bpm = payload[0] * 128 + payload[1];
       check(payload.length === 2 && bpm >= 10 && bpm <= 500, `invalid tempo: ${wire}`);
       target = '01000108';
+    } else if (address === '01000307') {
+      check(payload.length === 1 && payload[0] >= 0x3a && payload[0] <= 0x45, `invalid transpose: ${wire}`);
+      target = '01000101';
     } else if (address === '01000213') {
       check(payload.length === 1 && payload[0] <= 100, `invalid volume: ${wire}`);
+      target = address;
+    } else if (address === '01000221') {
+      check(payload.length === 1 && payload[0] >= 1 && payload[0] <= 10, `invalid metronome volume: ${wire}`);
       target = address;
     } else if (address === '01000218') {
       const tuning = payload[0] * 128 + payload[1];
       check(payload.length === 2 && tuning >= 9 && tuning <= 518, `invalid tuning: ${wire}`);
       target = address;
+    } else if (address === '0100021F') {
+      check(payload.length === 1 && payload[0] <= 0x0c, `invalid beat: ${wire}`);
+      target = address;
+    } else if (address === '01000223') {
+      check(payload.length === 1 && [0, 1].includes(payload[0]), `invalid downbeat: ${wire}`);
+      target = address;
     } else if (address === '0100021C') {
       check(payload.length === 1 && payload[0] >= 54 && payload[0] <= 74, `invalid brilliance: ${wire}`);
       target = address;
     } else if (address === '01000207') {
-      check(activeMode === 0 && hex(payload) === '000000', `unexpected tone: ${wire}`);
+      check(activeMode === 0 && ['000000', '000001'].includes(hex(payload)), `unexpected main tone: ${wire}`);
+      target = address;
+    } else if (address === '0100020D') {
+      check(activeMode === 2 && hex(payload) === '020000', `unexpected second tone: ${wire}`);
+      target = address;
+    } else if (address === '0100020A') {
+      check(activeMode === 1 && hex(payload) === '020003', `unexpected lower tone: ${wire}`);
       target = address;
     } else if (address === modeAddress) {
       check(payload.length === 1 && payload[0] <= 3, `invalid mode: ${wire}`);
@@ -212,7 +239,19 @@ export function installFakeFP10({
       refusedAddress = undefined;
       return;
     }
-    setRegister(target, nextValue);
+    const apply = () => {
+      setRegister(target, nextValue);
+      const resultingTempo = address === beatAddress ? tempoAfterBeat[payload[0]] : undefined;
+      if (resultingTempo !== undefined) setRegister('01000108', [resultingTempo >> 7, resultingTempo & 0x7f]);
+    };
+    const applyDelay = applyDelayByAddress[address];
+    if (applyDelay) {
+      setTimeout(() => {
+        if (output.state === 'connected') apply();
+      }, applyDelay);
+    } else {
+      apply();
+    }
   }
 
   Object.defineProperty(navigator, 'requestMIDIAccess', {
@@ -228,8 +267,20 @@ export function installFakeFP10({
   window.fakeFP10 = {
     snapshot: () => structuredClone({ requests, traffic, errors }),
     setVolume: (value) => setRegister('01000213', [value]),
+    setMetronomeVolume: (value) => setRegister('01000221', [value]),
     setMetronome: (on) => setRegister(metronomeAddress, [Number(on)]),
     setTempo: (value) => setRegister('01000108', [value >> 7, value & 0x7f]),
+    setBeat: (value) => setRegister(beatAddress, [value]),
+    delayNextBeatReply: (delay) => {
+      nextBeatDelay = delay;
+    },
+    setSecondTone: (value) => setRegister('0100020D', value),
+    setTranspose: (value) => setRegister('01000101', [0x40 + value]),
+    setTuning: (hz) => {
+      const wire = hz * 10 - 4144;
+      check(Number.isInteger(wire) && wire >= 9 && wire <= 518, `invalid tuning readback: ${hz}`);
+      setRegister('01000218', [wire >> 7, wire & 0x7f]);
+    },
     // Change the piano's mode just as the poll observes it, not between unrelated reads.
     setModeOnNextRead: (value) => {
       nextMode = value;
